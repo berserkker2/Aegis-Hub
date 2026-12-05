@@ -134,6 +134,7 @@ declare global {
       setHdrStatus: (enable: boolean) => Promise<{ supported: boolean; enabled: boolean; changed?: boolean }>;
       toggleHdrStatus: () => Promise<{ supported: boolean; enabled: boolean; changed?: boolean }>;
       onHdrStatusChanged: (callback: (status: { supported: boolean; enabled: boolean }) => void) => () => void;
+      getFileIcon: (filePath: string) => Promise<string | null>;
     };
   }
 }

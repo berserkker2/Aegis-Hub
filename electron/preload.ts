@@ -178,4 +178,5 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on('hdr-status-changed', listener);
     return () => ipcRenderer.removeListener('hdr-status-changed', listener);
   },
+  getFileIcon: (filePath: string): Promise<string | null> => ipcRenderer.invoke('get-file-icon', filePath),
 });

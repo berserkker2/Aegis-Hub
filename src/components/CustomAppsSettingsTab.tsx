@@ -99,8 +99,18 @@ export const CustomAppsSettingsTab: React.FC<CustomAppsSettingsTabProps> = ({
   const [args, setArgs] = useState('');
   const [category, setCategory] = useState<CustomApp['category']>('utility');
   const [iconUrl, setIconUrl] = useState('');
+  const [detectedIconUrl, setDetectedIconUrl] = useState<string | null>(null);
   const [description, setDescription] = useState('');
   const [launchMessage, setLaunchMessage] = useState<{ id: string; success: boolean; message: string } | null>(null);
+
+  const extractWindowsIcon = async (targetPath: string): Promise<string | null> => {
+    if (!targetPath.trim() || !window.api?.getFileIcon) return null;
+    try {
+      return await window.api.getFileIcon(targetPath.trim());
+    } catch {
+      return null;
+    }
+  };
 
   const handleOpenAdd = () => {
     setEditingAppId(null);
@@ -109,6 +119,7 @@ export const CustomAppsSettingsTab: React.FC<CustomAppsSettingsTabProps> = ({
     setArgs('');
     setCategory('utility');
     setIconUrl('');
+    setDetectedIconUrl(null);
     setDescription('');
     setIsFormOpen(true);
   };
@@ -119,9 +130,16 @@ export const CustomAppsSettingsTab: React.FC<CustomAppsSettingsTabProps> = ({
     setExecutablePath(app.executablePath);
     setArgs(app.arguments || '');
     setCategory(app.category || 'utility');
-    setIconUrl(app.iconUrl || '');
+    const isAutoExtracted = Boolean(app.iconUrl?.startsWith('data:image/'));
+    setIconUrl(isAutoExtracted ? '' : app.iconUrl || '');
+    setDetectedIconUrl(isAutoExtracted ? app.iconUrl || null : null);
     setDescription(app.description || '');
     setIsFormOpen(true);
+    if (app.executablePath) {
+      extractWindowsIcon(app.executablePath).then((icon) => {
+        if (icon) setDetectedIconUrl(icon);
+      });
+    }
   };
 
   const handleBrowsePath = async () => {
@@ -138,13 +156,20 @@ export const CustomAppsSettingsTab: React.FC<CustomAppsSettingsTabProps> = ({
           const clean = base.replace(/\.[^.]+$/, '');
           setName(clean.charAt(0).toUpperCase() + clean.slice(1));
         }
+        const extracted = await extractWindowsIcon(selected);
+        setDetectedIconUrl(extracted);
       }
     }
   };
 
-  const handleSaveForm = (e: React.FormEvent) => {
+  const handleSaveForm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !executablePath.trim()) return;
+
+    let finalIconUrl = iconUrl.trim();
+    if (!finalIconUrl) {
+      finalIconUrl = detectedIconUrl || (await extractWindowsIcon(executablePath.trim())) || '';
+    }
 
     let updatedList: CustomApp[];
     if (editingAppId) {
@@ -156,7 +181,7 @@ export const CustomAppsSettingsTab: React.FC<CustomAppsSettingsTabProps> = ({
               executablePath: executablePath.trim(),
               arguments: args.trim() || undefined,
               category,
-              iconUrl: iconUrl.trim() || undefined,
+              iconUrl: finalIconUrl || undefined,
               description: description.trim() || undefined,
             }
           : a
@@ -168,7 +193,7 @@ export const CustomAppsSettingsTab: React.FC<CustomAppsSettingsTabProps> = ({
         executablePath: executablePath.trim(),
         arguments: args.trim() || undefined,
         category,
-        iconUrl: iconUrl.trim() || undefined,
+        iconUrl: finalIconUrl || undefined,
         description: description.trim() || undefined,
       };
       updatedList = [...apps, newApp];
@@ -385,15 +410,27 @@ export const CustomAppsSettingsTab: React.FC<CustomAppsSettingsTabProps> = ({
 
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1">
-                  Icon URL <span className="text-slate-500">(Optional image/PNG link)</span>
+                  Icon URL <span className="text-slate-500">(Optional — defaults to Windows app icon)</span>
                 </label>
-                <input
-                  type="text"
-                  value={iconUrl}
-                  onChange={(e) => setIconUrl(e.target.value)}
-                  placeholder="https://... or data:image/..."
-                  className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
-                />
+                <div className="flex items-center gap-2">
+                  <div
+                    className="w-8 h-8 rounded-lg bg-slate-950 border border-slate-700 flex items-center justify-center shrink-0 overflow-hidden"
+                    title={iconUrl.trim() ? 'Custom icon preview' : detectedIconUrl ? 'Default Windows icon' : 'Category icon'}
+                  >
+                    {iconUrl.trim() || detectedIconUrl ? (
+                      <img src={iconUrl.trim() || detectedIconUrl || ''} alt="Icon preview" className="w-5 h-5 object-contain" />
+                    ) : (
+                      getCategoryIcon(category)
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    value={iconUrl}
+                    onChange={(e) => setIconUrl(e.target.value)}
+                    placeholder="Leave empty for Windows icon, or paste custom URL"
+                    className="flex-1 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
               </div>
             </div>
 

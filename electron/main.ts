@@ -3086,6 +3086,111 @@ ipcMain.handle('launch-game', async (_event, gameId: string) => {
   return await launchGameCore(gameId);
 });
 
+// Extract native Windows file/shortcut icon as PNG data URL
+ipcMain.handle('get-file-icon', async (_event, rawPath: string): Promise<string | null> => {
+  if (!rawPath || typeof rawPath !== 'string') return null;
+
+  let target = rawPath.trim().replace(/^"|"$/g, '');
+  if (!target || target.includes('://') || target.startsWith('spotify:') || target.startsWith('steam:')) {
+    return null;
+  }
+
+  target = target.replace(/%([^%]+)%/g, (_, envVar) => process.env[envVar] || `%${envVar}%`);
+
+  try {
+    // If bare executable name (e.g. chrome.exe), resolve full path via where.exe
+    if (!target.includes('\\') && !target.includes('/') && !fs.existsSync(target)) {
+      const resolved = await new Promise<string | null>((resolve) => {
+        execFile('where.exe', [target], { windowsHide: true, timeout: 3000 }, (err, stdout) => {
+          if (err || !stdout) return resolve(null);
+          const firstLine = stdout.split(/\r?\n/).map((l) => l.trim()).find((l) => l && fs.existsSync(l));
+          resolve(firstLine || null);
+        });
+      });
+      if (resolved) target = resolved;
+    }
+
+    if (!fs.existsSync(target)) return null;
+
+    let iconSource = target;
+    if (target.toLowerCase().endsWith('.lnk')) {
+      try {
+        const shortcut = shell.readShortcutLink(target);
+        if (shortcut.icon && fs.existsSync(shortcut.icon)) {
+          iconSource = shortcut.icon;
+        } else if (shortcut.target && fs.existsSync(shortcut.target)) {
+          iconSource = shortcut.target;
+        }
+      } catch {}
+    }
+
+    // Extract real high-res Windows icon using user32 PrivateExtractIcons / System.Drawing (avoids Electron's generic Win11 stub icon bug)
+    const psScript = `
+      Add-Type -AssemblyName System.Drawing
+      $p = $env:AEGIS_ICON_TARGET
+      $bmp = $null
+      try {
+        Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class WinIconEx {
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+  public static extern uint PrivateExtractIcons(string szFileName, int nIconIndex, int cxIcon, int cyIcon, IntPtr[] phicon, uint[] piconid, uint nIcons, uint flags);
+  [DllImport("user32.dll")]
+  public static extern bool DestroyIcon(IntPtr hIcon);
+}
+"@
+        $h = New-Object IntPtr[] 1
+        $id = New-Object uint[] 1
+        $res = [WinIconEx]::PrivateExtractIcons($p, 0, 64, 64, $h, $id, 1, 0)
+        if ($res -gt 0 -and $h[0] -ne [IntPtr]::Zero) {
+          $ico = [System.Drawing.Icon]::FromHandle($h[0])
+          $bmp = $ico.ToBitmap()
+          [WinIconEx]::DestroyIcon($h[0]) | Out-Null
+        }
+      } catch {}
+      if ($null -eq $bmp) {
+        $ico = [System.Drawing.Icon]::ExtractAssociatedIcon($p)
+        if ($null -ne $ico) { $bmp = $ico.ToBitmap() }
+      }
+      if ($null -ne $bmp) {
+        $ms = New-Object System.IO.MemoryStream
+        $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+        [Convert]::ToBase64String($ms.ToArray())
+      }
+    `;
+
+    const base64Png = await new Promise<string | null>((resolve) => {
+      execFile(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', psScript],
+        {
+          windowsHide: true,
+          timeout: 6000,
+          env: { ...process.env, AEGIS_ICON_TARGET: iconSource },
+        },
+        (err, stdout) => {
+          if (err || !stdout) return resolve(null);
+          const trimmed = stdout.trim();
+          resolve(trimmed.length > 20 ? trimmed : null);
+        }
+      );
+    });
+
+    if (base64Png) {
+      return `data:image/png;base64,${base64Png}`;
+    }
+
+    const nativeIcon = await app.getFileIcon(iconSource, { size: 'large' });
+    if (nativeIcon && !nativeIcon.isEmpty()) {
+      return nativeIcon.toDataURL();
+    }
+  } catch (err) {
+    console.warn('[Icon] Failed to extract file icon:', err);
+  }
+  return null;
+});
+
 // Launch Custom App IPC (Big Picture Quick Start Menu & Settings)
 ipcMain.handle('launch-custom-app', async (_event, customApp: { name: string; executablePath: string; arguments?: string }) => {
   if (!customApp || !customApp.executablePath) {
