@@ -179,4 +179,14 @@ contextBridge.exposeInMainWorld('api', {
     return () => ipcRenderer.removeListener('hdr-status-changed', listener);
   },
   getFileIcon: (filePath: string): Promise<string | null> => ipcRenderer.invoke('get-file-icon', filePath),
+  getBrightnessStatus: () => ipcRenderer.invoke('get-brightness-status'),
+  setBrightness: (value: number, smooth?: boolean) => ipcRenderer.invoke('set-brightness', value, smooth),
+  detectLocation: () => ipcRenderer.invoke('detect-location'),
+  getSunTimes: (latitude: number, longitude: number) => ipcRenderer.invoke('get-sun-times', latitude, longitude),
+  onBrightnessChanged: (callback: (status: any) => void) => {
+    const listener = (_event: any, status: any) => callback(status);
+    ipcRenderer.on('brightness-changed', listener);
+    return () => ipcRenderer.removeListener('brightness-changed', listener);
+  },
+  openMainWindowFromTray: () => ipcRenderer.invoke('open-main-window-from-tray'),
 });

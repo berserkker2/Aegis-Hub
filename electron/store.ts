@@ -28,6 +28,16 @@ const defaultSettings: LauncherSettings = {
   filterAdultGames: true,
   autoCheckUpdates: true,
   trayIconColor: 'white',
+  brightness: {
+    autoMode: 'off',
+    dayBrightness: 80,
+    nightBrightness: 30,
+    dayStartTime: '08:00',
+    nightStartTime: '20:00',
+    sunriseOffsetMinutes: 0,
+    sunsetOffsetMinutes: 0,
+    smoothTransition: true,
+  },
   customApps: [
     {
       id: 'app-discord',

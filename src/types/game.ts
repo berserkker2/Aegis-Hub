@@ -155,6 +155,34 @@ export interface LauncherSettings {
   rawgApiKey?: string;
   steamGridDbApiKey?: string;
   customApps?: CustomApp[];
+  brightness?: BrightnessSettings;
+}
+
+export type BrightnessAutoMode = 'off' | 'schedule' | 'sun';
+
+export interface BrightnessSettings {
+  autoMode: BrightnessAutoMode;
+  dayBrightness: number; // 0-100
+  nightBrightness: number; // 0-100
+  dayStartTime: string; // HH:MM
+  nightStartTime: string; // HH:MM
+  latitude?: number;
+  longitude?: number;
+  locationName?: string;
+  sunriseOffsetMinutes: number; // -120 to +120
+  sunsetOffsetMinutes: number; // -120 to +120
+  smoothTransition: boolean; // 5-second gradual transition
+}
+
+export interface BrightnessStatus {
+  supported: boolean;
+  brightness: number;
+  min: number;
+  max: number;
+  method: 'ddc' | 'wmi' | 'none';
+  monitors: number;
+  activePeriod?: 'day' | 'night' | null;
+  nextChangeLabel?: string;
 }
 
 export interface PulseGiveaway {

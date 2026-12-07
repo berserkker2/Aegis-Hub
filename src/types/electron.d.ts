@@ -8,6 +8,7 @@ import {
   EmulatorConfig,
   PulseData,
   CustomApp,
+  BrightnessStatus,
   SteamReleasesResponse
 } from './game';
 
@@ -135,6 +136,17 @@ declare global {
       toggleHdrStatus: () => Promise<{ supported: boolean; enabled: boolean; changed?: boolean }>;
       onHdrStatusChanged: (callback: (status: { supported: boolean; enabled: boolean }) => void) => () => void;
       getFileIcon: (filePath: string) => Promise<string | null>;
+      getBrightnessStatus: () => Promise<BrightnessStatus>;
+      setBrightness: (value: number, smooth?: boolean) => Promise<BrightnessStatus>;
+      detectLocation: () => Promise<{ latitude: number; longitude: number; locationName: string } | null>;
+      getSunTimes: (latitude: number, longitude: number) => Promise<{
+        sunrise: string;
+        sunset: string;
+        sunriseMinutes: number;
+        sunsetMinutes: number;
+      }>;
+      onBrightnessChanged: (callback: (status: BrightnessStatus) => void) => () => void;
+      openMainWindowFromTray: () => Promise<void>;
     };
   }
 }

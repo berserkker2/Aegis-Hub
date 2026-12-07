@@ -37,6 +37,7 @@ import { GamePlatform, LauncherSettings, EmulatorConfig, CustomApp, Game } from 
 import { EmulationSettingsTab } from './EmulationSettingsTab';
 import { CustomAppsSettingsTab } from './CustomAppsSettingsTab';
 import { StoreIntegrationsTab } from './StoreIntegrationsTab';
+import { DisplaySettingsTab } from './DisplaySettingsTab';
 import { APP_VERSION_INFO } from '../version';
 import aegisLogo from '../assets/logos/aegis_logo_w.webp';
 import aegisSettingsLogo from '../assets/logos/aegis_settings_logo.png';
@@ -72,7 +73,7 @@ interface SettingsModalProps {
   emulators?: EmulatorConfig[];
   onUpdateEmulator?: (updated: EmulatorConfig) => void;
   onDeleteEmulator?: (emulatorId: string) => void;
-  initialTab?: 'defaults' | 'stores' | 'tools' | 'emulation' | 'apps' | 'about';
+  initialTab?: 'defaults' | 'stores' | 'tools' | 'emulation' | 'apps' | 'display' | 'about';
   autoStartUpdate?: boolean;
   isWindow?: boolean;
 }
@@ -103,7 +104,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   autoStartUpdate = false,
   isWindow = false,
 }) => {
-  const [activeTab, setActiveTab] = useState<'defaults' | 'stores' | 'tools' | 'emulation' | 'apps' | 'about'>(initialTab);
+  const [activeTab, setActiveTab] = useState<'defaults' | 'stores' | 'tools' | 'emulation' | 'apps' | 'display' | 'about'>(initialTab);
   const [currentSettings, setCurrentSettings] = useState<LauncherSettings>(settings);
   const [isSavedNotice, setIsSavedNotice] = useState(false);
   const [isMax, setIsMax] = useState(false);
@@ -361,6 +362,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       activeColor: 'bg-indigo-600/15 text-indigo-400 border-indigo-500/30',
       iconColor: 'text-indigo-400',
       indicatorColor: 'bg-indigo-500',
+    },
+    {
+      id: 'display' as const,
+      label: 'Display Settings',
+      icon: Monitor,
+      activeColor: 'bg-amber-600/15 text-amber-400 border-amber-500/30',
+      iconColor: 'text-amber-400',
+      indicatorColor: 'bg-amber-500',
     },
     {
       id: 'about' as const,
@@ -1236,6 +1245,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <CustomAppsSettingsTab
               customApps={currentSettings.customApps}
               onSaveApps={(updatedApps) => handleUpdate({ customApps: updatedApps })}
+            />
+          )}
+
+          {/* TAB 5.5: DISPLAY SETTINGS */}
+          {activeTab === 'display' && (
+            <DisplaySettingsTab
+              brightness={currentSettings.brightness}
+              onSaveBrightness={(updatedBrightness) => handleUpdate({ brightness: updatedBrightness })}
             />
           )}
 

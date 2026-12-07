@@ -32,6 +32,7 @@ import { ubisoftDirectService } from './services/ubisoftDirectService';
 import { eaDirectService } from './services/eaDirectService';
 import { xboxDirectService } from './services/xboxDirectService';
 import { hdrService } from './services/hdrService';
+import { brightnessService, calculateSunTimes } from './services/brightnessService';
 import { updaterService } from './services/updaterService';
 import { Game, GamePlatform, LauncherSettings, ScanResult } from '../src/types/game';
 
@@ -590,8 +591,98 @@ function updateTrayMenu() {
   }
 }
 
+let trayBrightnessWindow: BrowserWindow | null = null;
+let trayBrightnessBlurAt = 0;
+
 function createTray() {
   if (tray) return;
+
+function toggleTrayBrightnessPopup() {
+  if (!tray) return;
+
+  if (trayBrightnessWindow && !trayBrightnessWindow.isDestroyed()) {
+    if (trayBrightnessWindow.isVisible()) {
+      trayBrightnessWindow.hide();
+      return;
+    }
+    // If it just auto-hid from clicking the tray icon itself, treat click as closing it
+    if (Date.now() - trayBrightnessBlurAt < 250) {
+      return;
+    }
+  } else {
+    trayBrightnessWindow = new BrowserWindow({
+      width: 320,
+      height: 186,
+      show: false,
+      frame: false,
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      backgroundColor: '#0f172a',
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+
+    const isDev = process.env.NODE_ENV === 'development';
+    const indexPath = path.join(__dirname, '../dist/index.html');
+    if (isDev) {
+      trayBrightnessWindow.loadURL('http://localhost:5173/?view=trayBrightness').catch(() => {
+        if (fs.existsSync(indexPath)) {
+          trayBrightnessWindow?.loadFile(indexPath, { query: { view: 'trayBrightness' } });
+        }
+      });
+    } else {
+      trayBrightnessWindow.loadFile(indexPath, { query: { view: 'trayBrightness' } });
+    }
+
+    trayBrightnessWindow.on('blur', () => {
+      trayBrightnessBlurAt = Date.now();
+      if (trayBrightnessWindow && !trayBrightnessWindow.isDestroyed() && trayBrightnessWindow.isVisible()) {
+        trayBrightnessWindow.hide();
+      }
+    });
+
+    trayBrightnessWindow.on('closed', () => {
+      trayBrightnessWindow = null;
+    });
+  }
+
+  const popupW = 320;
+  const popupH = 186;
+  const trayBounds = tray.getBounds();
+  const display = screen.getDisplayNearestPoint({ x: trayBounds.x, y: trayBounds.y });
+  const workArea = display.workArea;
+
+  let x = Math.round(trayBounds.x + trayBounds.width / 2 - popupW / 2);
+  let y = Math.round(trayBounds.y - popupH - 8);
+
+  if (x + popupW > workArea.x + workArea.width - 8) {
+    x = workArea.x + workArea.width - popupW - 8;
+  }
+  if (x < workArea.x + 8) {
+    x = workArea.x + 8;
+  }
+  if (y < workArea.y + 8) {
+    y = trayBounds.y + trayBounds.height + 8;
+  }
+
+  trayBrightnessWindow.setBounds({ x, y, width: popupW, height: popupH });
+  if (trayBrightnessWindow.webContents.isLoading()) {
+    trayBrightnessWindow.once('ready-to-show', () => {
+      trayBrightnessWindow?.show();
+      trayBrightnessWindow?.focus();
+    });
+  } else {
+    trayBrightnessWindow.show();
+    trayBrightnessWindow.focus();
+  }
+}
 
   const icon = getTrayIconImage();
 
@@ -605,24 +696,26 @@ function createTray() {
     updateTrayMenu();
   });
 
-  // Left-click on tray icon restores/toggles launcher window
+  let singleClickTimer: NodeJS.Timeout | null = null;
+
+  // Single left-click on tray icon opens Brightness quick slider popup
   tray.on('click', () => {
-    if (mainWindow) {
-      if (!mainWindow.isVisible()) {
-        mainWindow.show();
-        mainWindow.focus();
-      } else if (mainWindow.isMinimized()) {
-        mainWindow.restore();
-        mainWindow.focus();
-      } else {
-        mainWindow.focus();
-      }
-    } else {
-      createWindow();
-    }
+    if (singleClickTimer) clearTimeout(singleClickTimer);
+    singleClickTimer = setTimeout(() => {
+      singleClickTimer = null;
+      toggleTrayBrightnessPopup();
+    }, 220);
   });
 
+  // Double-click restores/opens Aegis Hub main window
   tray.on('double-click', () => {
+    if (singleClickTimer) {
+      clearTimeout(singleClickTimer);
+      singleClickTimer = null;
+    }
+    if (trayBrightnessWindow && !trayBrightnessWindow.isDestroyed() && trayBrightnessWindow.isVisible()) {
+      trayBrightnessWindow.hide();
+    }
     if (mainWindow) {
       if (!mainWindow.isVisible()) mainWindow.show();
       if (mainWindow.isMinimized()) mainWindow.restore();
@@ -797,6 +890,17 @@ app.whenReady().then(() => {
   createWindow();
   createTray();
   syncLoginItemSettings(store.getSettings());
+
+  brightnessService.startScheduler(
+    () => store.getSettings(),
+    (status) => {
+      BrowserWindow.getAllWindows().forEach((win) => {
+        if (!win.isDestroyed()) {
+          win.webContents.send('brightness-changed', status);
+        }
+      });
+    }
+  );
 
   // Initial auto-sync of Steam playtimes and daily activity
   try {
@@ -1375,6 +1479,7 @@ ipcMain.handle('save-settings', (_event, settings: LauncherSettings) => {
     updateTrayIcon(settings.trayIconColor);
   }
   syncLoginItemSettings(settings);
+  brightnessService.applySchedule(true).catch(() => {});
   BrowserWindow.getAllWindows().forEach((win) => {
     if (!win.isDestroyed()) {
       win.webContents.send('settings-updated', settings);
@@ -2618,6 +2723,36 @@ ipcMain.handle('toggle-hdr-status', async () => {
   const res = await hdrService.toggleHdr();
   mainWindow?.webContents.send('hdr-status-changed', { supported: res.supported, enabled: res.enabled });
   return res;
+});
+
+// Display Brightness Control IPC
+ipcMain.handle('get-brightness-status', async () => {
+  return brightnessService.getStatus();
+});
+
+ipcMain.handle('set-brightness', async (_event, value: number, smooth = false) => {
+  return brightnessService.setBrightness(value, smooth);
+});
+
+ipcMain.handle('detect-location', async () => {
+  return brightnessService.detectLocation();
+});
+
+ipcMain.handle('get-sun-times', async (_event, latitude: number, longitude: number) => {
+  return calculateSunTimes(new Date(), latitude, longitude);
+});
+
+ipcMain.handle('open-main-window-from-tray', () => {
+  if (trayBrightnessWindow && !trayBrightnessWindow.isDestroyed() && trayBrightnessWindow.isVisible()) {
+    trayBrightnessWindow.hide();
+  }
+  if (mainWindow) {
+    if (!mainWindow.isVisible()) mainWindow.show();
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  } else {
+    createWindow();
+  }
 });
 
 function collectInstallDirExes(dirPath?: string, depth = 0, maxDepth = 3): string[] {

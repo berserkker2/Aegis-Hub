@@ -58,7 +58,7 @@ export const App: React.FC = () => {
   const [isStoreLinksModalOpen, setIsStoreLinksModalOpen] = useState(false);
   const [storeAccounts, setStoreAccounts] = useState<StoreAccount[]>([]);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
-  const [settingsInitialTab, setSettingsInitialTab] = useState<'defaults' | 'stores' | 'tools' | 'emulation' | 'apps' | 'about'>('defaults');
+  const [settingsInitialTab, setSettingsInitialTab] = useState<'defaults' | 'stores' | 'tools' | 'emulation' | 'apps' | 'display' | 'about'>('defaults');
   const [isBigPictureMode, setIsBigPictureMode] = useState(false);
   const lastBigPictureToggleTimeRef = useRef<number>(0);
   const TOGGLE_COOLDOWN_MS = 1500;
