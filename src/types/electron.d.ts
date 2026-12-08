@@ -9,6 +9,11 @@ import {
   PulseData,
   CustomApp,
   BrightnessStatus,
+  DisplayMonitorInfo,
+  MonitorProfile,
+  NvidiaColorDepth,
+  NvidiaColorFormat,
+  NvidiaDynamicRange,
   SteamReleasesResponse
 } from './game';
 
@@ -137,7 +142,7 @@ declare global {
       onHdrStatusChanged: (callback: (status: { supported: boolean; enabled: boolean }) => void) => () => void;
       getFileIcon: (filePath: string) => Promise<string | null>;
       getBrightnessStatus: () => Promise<BrightnessStatus>;
-      setBrightness: (value: number, smooth?: boolean) => Promise<BrightnessStatus>;
+      setBrightness: (value: number, smooth?: boolean, monitorId?: string) => Promise<BrightnessStatus>;
       detectLocation: () => Promise<{ latitude: number; longitude: number; locationName: string } | null>;
       getSunTimes: (latitude: number, longitude: number) => Promise<{
         sunrise: string;
@@ -147,6 +152,23 @@ declare global {
       }>;
       onBrightnessChanged: (callback: (status: BrightnessStatus) => void) => () => void;
       openMainWindowFromTray: () => Promise<void>;
+      getDisplayMonitors: () => Promise<DisplayMonitorInfo[]>;
+      applyDisplayMode: (
+        deviceName: string,
+        opts: { width: number; height: number; refreshRate: number; orientation: 0 | 1 | 2 | 3 }
+      ) => Promise<{ success: boolean; message?: string }>;
+      setPrimaryDisplay: (deviceName: string) => Promise<{ success: boolean; message?: string }>;
+      applyDisplayLayout: (positions: Array<{ id: string; x: number; y: number }>) => Promise<{ success: boolean; message?: string }>;
+      setDisplayDpiScale: (deviceName: string, scalePercent: number) => Promise<{ success: boolean; message?: string }>;
+      setDisplayHdr: (deviceName: string, enable: boolean) => Promise<{ success: boolean; enabled: boolean }>;
+      identifyDisplays: () => Promise<void>;
+      setDisplayActive: (devicePath: string, enable: boolean) => Promise<{ success: boolean; message?: string }>;
+      setDisplayColor: (
+        deviceName: string,
+        color: { colorFormat: NvidiaColorFormat; colorDepth: NvidiaColorDepth; dynamicRange: NvidiaDynamicRange }
+      ) => Promise<{ success: boolean; changed?: boolean; message?: string }>;
+      applyMonitorProfile: (profile: MonitorProfile) => Promise<{ success: boolean; message?: string }>;
+      onMonitorProfileApplied: (callback: (profileName: string) => void) => () => void;
     };
   }
 }

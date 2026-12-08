@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, screen, Tray, Menu, MenuItemConstructorOptions, nativeImage, powerMonitor } from 'electron';
+import { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, screen, Tray, Menu, MenuItemConstructorOptions, nativeImage, powerMonitor, globalShortcut } from 'electron';
 import path from 'path';
 import fs from 'fs';
 import { pathToFileURL } from 'url';
@@ -33,8 +33,10 @@ import { eaDirectService } from './services/eaDirectService';
 import { xboxDirectService } from './services/xboxDirectService';
 import { hdrService } from './services/hdrService';
 import { brightnessService, calculateSunTimes } from './services/brightnessService';
+import { displayManagerService } from './services/displayManagerService';
+import { nvidiaColorService } from './services/nvidiaColorService';
 import { updaterService } from './services/updaterService';
-import { Game, GamePlatform, LauncherSettings, ScanResult } from '../src/types/game';
+import { Game, GamePlatform, LauncherSettings, MonitorProfile, ScanResult } from '../src/types/game';
 
 // Global uncaught exception handlers to prevent dialog crashes
 process.on('uncaughtException', (err) => {
@@ -545,6 +547,46 @@ function buildTrayContextMenu(): Menu {
         },
       ];
 
+  const profiles = store.getSettings().monitorProfiles || [];
+  const activeProfileId = displayManagerService.getCachedActiveProfileId(profiles);
+  const monitorProfileItems: MenuItemConstructorOptions[] = [
+    ...(profiles.length > 0
+      ? profiles.map((p) => ({
+          type: 'checkbox' as const,
+          checked: p.id === activeProfileId,
+          label: p.shortcut
+            ? `${p.name} (${p.shortcut.replace(/CommandOrControl/g, 'Ctrl')})`
+            : p.name,
+          click: async () => {
+            try {
+              const res = await displayManagerService.applyProfile(p);
+              if (res.success) {
+                BrowserWindow.getAllWindows().forEach((win) => {
+                  if (!win.isDestroyed()) {
+                    win.webContents.send('monitor-profile-applied', p.name);
+                  }
+                });
+              }
+            } catch (err) {
+              console.warn('[Tray] Failed to apply monitor profile:', err);
+            }
+          },
+        }))
+      : [
+          {
+            label: 'No monitor profiles saved',
+            enabled: false,
+          },
+        ]),
+    { type: 'separator' },
+    {
+      label: 'Manage Monitor Profiles...',
+      click: () => {
+        openSettingsWindow('display');
+      },
+    },
+  ];
+
   const template: MenuItemConstructorOptions[] = [
     {
       label: 'Open Aegis Hub',
@@ -561,6 +603,10 @@ function buildTrayContextMenu(): Menu {
     {
       label: 'Recent Games',
       submenu: recentMenuItems,
+    },
+    {
+      label: 'Monitor Profiles',
+      submenu: monitorProfileItems,
     },
     {
       label: 'Settings & Options...',
@@ -890,6 +936,24 @@ app.whenReady().then(() => {
   createWindow();
   createTray();
   syncLoginItemSettings(store.getSettings());
+  syncMonitorProfileShortcuts(store.getSettings());
+  displayManagerService
+    .getMonitors()
+    .then(() => updateTrayMenu())
+    .catch(() => {});
+
+  const startupSettings = store.getSettings();
+  if (startupSettings.reapplyColorOnStartup && startupSettings.savedMonitorColors) {
+    setTimeout(() => {
+      displayManagerService.reapplySavedColors(startupSettings.savedMonitorColors).catch(() => {});
+    }, 2000);
+  }
+
+  app.on('will-quit', () => {
+    try {
+      globalShortcut.unregisterAll();
+    } catch {}
+  });
 
   brightnessService.startScheduler(
     () => store.getSettings(),
@@ -1479,6 +1543,8 @@ ipcMain.handle('save-settings', (_event, settings: LauncherSettings) => {
     updateTrayIcon(settings.trayIconColor);
   }
   syncLoginItemSettings(settings);
+  syncMonitorProfileShortcuts(settings);
+  updateTrayMenu();
   brightnessService.applySchedule(true).catch(() => {});
   BrowserWindow.getAllWindows().forEach((win) => {
     if (!win.isDestroyed()) {
@@ -2730,8 +2796,107 @@ ipcMain.handle('get-brightness-status', async () => {
   return brightnessService.getStatus();
 });
 
-ipcMain.handle('set-brightness', async (_event, value: number, smooth = false) => {
-  return brightnessService.setBrightness(value, smooth);
+ipcMain.handle('set-brightness', async (_event, value: number, smooth = false, monitorId?: string) => {
+  return brightnessService.setBrightness(value, smooth, monitorId);
+});
+
+ipcMain.handle('get-display-monitors', async () => {
+  return displayManagerService.getMonitors();
+});
+
+ipcMain.handle(
+  'apply-display-mode',
+  async (
+    _event,
+    deviceName: string,
+    opts: { width: number; height: number; refreshRate: number; orientation: 0 | 1 | 2 | 3 }
+  ) => {
+    return displayManagerService.applyMode(deviceName, opts);
+  }
+);
+
+ipcMain.handle('set-primary-display', async (_event, deviceName: string) => {
+  return displayManagerService.setPrimary(deviceName);
+});
+
+ipcMain.handle('apply-display-layout', async (_event, positions: Array<{ id: string; x: number; y: number }>) => {
+  return displayManagerService.applyLayout(positions);
+});
+
+ipcMain.handle('set-display-dpi-scale', async (_event, deviceName: string, scalePercent: number) => {
+  return displayManagerService.setDpiScale(deviceName, scalePercent);
+});
+
+ipcMain.handle('set-display-hdr', async (_event, deviceName: string, enable: boolean) => {
+  const res = displayManagerService.setMonitorHdr(deviceName, enable);
+  try {
+    const hdr = await hdrService.getStatus();
+    mainWindow?.webContents.send('hdr-status-changed', { supported: hdr.supported, enabled: hdr.enabled });
+  } catch {}
+  return res;
+});
+
+ipcMain.handle('identify-displays', async () => {
+  await displayManagerService.identifyDisplays();
+});
+
+let registeredProfileShortcuts: string[] = [];
+
+function syncMonitorProfileShortcuts(settings: LauncherSettings) {
+  for (const acc of registeredProfileShortcuts) {
+    try {
+      globalShortcut.unregister(acc);
+    } catch {}
+  }
+  registeredProfileShortcuts = [];
+
+  const profiles = settings.monitorProfiles || [];
+  for (const profile of profiles) {
+    if (!profile.shortcut || !profile.shortcut.trim()) continue;
+    try {
+      const ok = globalShortcut.register(profile.shortcut, async () => {
+        try {
+          const res = await displayManagerService.applyProfile(profile);
+          if (res.success) {
+            BrowserWindow.getAllWindows().forEach((win) => {
+              if (!win.isDestroyed()) {
+                win.webContents.send('monitor-profile-applied', profile.name);
+              }
+            });
+          }
+        } catch (err) {
+          console.warn('[MonitorProfiles] Shortcut apply failed:', err);
+        }
+      });
+      if (ok) {
+        registeredProfileShortcuts.push(profile.shortcut);
+      }
+    } catch (err) {
+      console.warn('[MonitorProfiles] Failed to register shortcut:', profile.shortcut, err);
+    }
+  }
+}
+
+ipcMain.handle('set-display-active', async (_event, devicePath: string, enable: boolean) => {
+  return displayManagerService.setDisplayActive(devicePath, enable);
+});
+
+ipcMain.handle('set-display-color', async (_event, deviceName: string, color: any) => {
+  return nvidiaColorService.setColorSettings(deviceName, color);
+});
+
+ipcMain.handle('apply-monitor-profile', async (_event, profile: MonitorProfile) => {
+  const res = await displayManagerService.applyProfile(profile);
+  if (res.success) {
+    await displayManagerService.getMonitors().catch(() => {});
+    updateTrayMenu();
+    BrowserWindow.getAllWindows().forEach((win) => {
+      if (!win.isDestroyed()) {
+        win.webContents.send('monitor-profile-applied', profile.name);
+      }
+    });
+  }
+  return res;
 });
 
 ipcMain.handle('detect-location', async () => {

@@ -1253,6 +1253,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <DisplaySettingsTab
               brightness={currentSettings.brightness}
               onSaveBrightness={(updatedBrightness) => handleUpdate({ brightness: updatedBrightness })}
+              monitorProfiles={currentSettings.monitorProfiles}
+              onSaveProfiles={(updatedProfiles) => handleUpdate({ monitorProfiles: updatedProfiles })}
+              reapplyColorOnStartup={currentSettings.reapplyColorOnStartup}
+              savedMonitorColors={currentSettings.savedMonitorColors}
+              onSaveColorPrefs={(patch) => handleUpdate(patch)}
             />
           )}
 

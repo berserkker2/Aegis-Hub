@@ -5,7 +5,7 @@ export interface AppVersionInfo {
 }
 
 export const APP_VERSION_INFO: AppVersionInfo = {
-  version: 'b07122026',
+  version: 'b08122026',
   releaseChannel: 'Beta',
-  buildDate: '07/12/2026',
+  buildDate: '08/12/2026',
 };

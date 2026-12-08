@@ -4,12 +4,18 @@ import path from 'path';
 import http from 'http';
 import https from 'https';
 import { execFile } from 'child_process';
-import { BrightnessSettings, BrightnessStatus, LauncherSettings } from '../../src/types/game';
+import {
+  BrightnessSettings,
+  BrightnessStatus,
+  LauncherSettings,
+  PerMonitorBrightnessSettings,
+} from '../../src/types/game';
 
 interface DdcApi {
   koffi: any;
   MonitorEnumProc: any;
   EnumDisplayMonitors: any;
+  GetMonitorInfoW: any;
   GetNumberOfPhysicalMonitorsFromHMONITOR: any;
   GetPhysicalMonitorsFromHMONITOR: any;
   DestroyPhysicalMonitors: any;
@@ -17,7 +23,24 @@ interface DdcApi {
   SetMonitorBrightness: any;
 }
 
+interface AcquiredDdcMonitor {
+  deviceName: string; // e.g. "\\\\.\\DISPLAY1"
+  hPhysicalMonitor: any;
+  min: number;
+  max: number;
+  cur: number;
+}
+
 let cachedDdcApi: DdcApi | null | undefined = undefined;
+
+function fromU16(arr: number[]): string {
+  let s = '';
+  for (const c of arr) {
+    if (!c) break;
+    s += String.fromCharCode(c);
+  }
+  return s;
+}
 
 function getDdcApi(): DdcApi | null {
   if (cachedDdcApi !== undefined) return cachedDdcApi;
@@ -32,25 +55,43 @@ function getDdcApi(): DdcApi | null {
     const user32 = koffi.load('user32.dll');
     const dxva2 = koffi.load('dxva2.dll');
 
-    const PHYSICAL_MONITOR = koffi.struct('PHYSICAL_MONITOR', {
+    const RECT = koffi.struct('RECT_B', {
+      left: 'int32',
+      top: 'int32',
+      right: 'int32',
+      bottom: 'int32',
+    });
+
+    const MONITORINFOEXW = koffi.struct('MONITORINFOEXW_B', {
+      cbSize: 'uint32',
+      rcMonitor: RECT,
+      rcWork: RECT,
+      dwFlags: 'uint32',
+      szDevice: koffi.array('uint16', 32),
+    });
+
+    const PHYSICAL_MONITOR = koffi.struct('PHYSICAL_MONITOR_B', {
       hPhysicalMonitor: 'void*',
       szPhysicalMonitorDescription: koffi.array('uint16', 128),
     });
 
     const MonitorEnumProc = koffi.proto(
-      'bool __stdcall MonitorEnumProc(void* hMonitor, void* hdcMonitor, void* lprcMonitor, intptr_t dwData)'
+      'bool __stdcall MonitorEnumProc_B(void* hMonitor, void* hdcMonitor, void* lprcMonitor, intptr_t dwData)'
     );
     const EnumDisplayMonitors = user32.func(
-      'bool __stdcall EnumDisplayMonitors(void* hdc, void* lprcClip, MonitorEnumProc* lpfnEnum, intptr_t dwData)'
+      'bool __stdcall EnumDisplayMonitors(void* hdc, void* lprcClip, MonitorEnumProc_B* lpfnEnum, intptr_t dwData)'
+    );
+    const GetMonitorInfoW = user32.func(
+      'bool __stdcall GetMonitorInfoW(void* hMonitor, _Inout_ MONITORINFOEXW_B* lpmi)'
     );
     const GetNumberOfPhysicalMonitorsFromHMONITOR = dxva2.func(
       'bool __stdcall GetNumberOfPhysicalMonitorsFromHMONITOR(void* hMonitor, _Out_ uint32* pdwNumberOfPhysicalMonitors)'
     );
     const GetPhysicalMonitorsFromHMONITOR = dxva2.func(
-      'bool __stdcall GetPhysicalMonitorsFromHMONITOR(void* hMonitor, uint32 dwPhysicalMonitorArraySize, _Out_ PHYSICAL_MONITOR* pPhysicalMonitorArray)'
+      'bool __stdcall GetPhysicalMonitorsFromHMONITOR(void* hMonitor, uint32 dwPhysicalMonitorArraySize, _Out_ PHYSICAL_MONITOR_B* pPhysicalMonitorArray)'
     );
     const DestroyPhysicalMonitors = dxva2.func(
-      'bool __stdcall DestroyPhysicalMonitors(uint32 dwPhysicalMonitorArraySize, PHYSICAL_MONITOR* pPhysicalMonitorArray)'
+      'bool __stdcall DestroyPhysicalMonitors(uint32 dwPhysicalMonitorArraySize, PHYSICAL_MONITOR_B* pPhysicalMonitorArray)'
     );
     const GetMonitorBrightness = dxva2.func(
       'bool __stdcall GetMonitorBrightness(void* hMonitor, _Out_ uint32* pdwMin, _Out_ uint32* pdwCur, _Out_ uint32* pdwMax)'
@@ -63,6 +104,7 @@ function getDdcApi(): DdcApi | null {
       koffi,
       MonitorEnumProc,
       EnumDisplayMonitors,
+      GetMonitorInfoW,
       GetNumberOfPhysicalMonitorsFromHMONITOR,
       GetPhysicalMonitorsFromHMONITOR,
       DestroyPhysicalMonitors,
@@ -154,8 +196,12 @@ export function calculateSunTimes(
 
 export class BrightnessService {
   private schedulerTimer: NodeJS.Timeout | null = null;
-  private lastAppliedPeriod: 'day' | 'night' | null = null;
-  private fadeToken = 0;
+  private lastAppliedPeriodByMonitor = new Map<string, 'day' | 'night' | null>();
+  private fadeTokens = new Map<string, number>();
+  private perMonitorCache: Record<
+    string,
+    { supported: boolean; brightness: number; method: 'ddc' | 'wmi' | 'none' }
+  > = {};
   private cachedStatus: BrightnessStatus = {
     supported: false,
     brightness: 50,
@@ -163,12 +209,12 @@ export class BrightnessService {
     max: 100,
     method: 'none',
     monitors: 0,
+    perMonitor: {},
   };
   private getSettingsFn: (() => LauncherSettings) | null = null;
   private onChangedFn: ((status: BrightnessStatus) => void) | null = null;
 
   constructor() {
-    // Clean up any legacy compiled helper files so antivirus software never flags them
     try {
       const dataDir = app.getPath('userData');
       for (const file of ['aegis-brightness-helper.exe', 'aegis-brightness-helper.cs']) {
@@ -179,10 +225,8 @@ export class BrightnessService {
   }
 
   private async withDdcMonitors<T>(
-    fn: (
-      api: DdcApi,
-      monitors: Array<{ hPhysicalMonitor: any; min: number; max: number; cur: number }>
-    ) => Promise<T>
+    fn: (api: DdcApi, monitors: AcquiredDdcMonitor[]) => Promise<T>,
+    targetMonitorId?: string
   ): Promise<T | null> {
     const api = getDdcApi();
     if (!api) return null;
@@ -200,10 +244,30 @@ export class BrightnessService {
     }
 
     const acquiredBatches: Array<{ count: number; mons: any[] }> = [];
-    const validMonitors: Array<{ hPhysicalMonitor: any; min: number; max: number; cur: number }> = [];
+    const validMonitors: AcquiredDdcMonitor[] = [];
 
     try {
-      for (const hMon of hMonitors) {
+      for (let mIdx = 0; mIdx < hMonitors.length; mIdx++) {
+        const hMon = hMonitors[mIdx];
+        let deviceName = `\\\\.\\DISPLAY${mIdx + 1}`;
+        try {
+          const mi = {
+            cbSize: 104, // sizeof(MONITORINFOEXW) = 40 + 64
+            rcMonitor: { left: 0, top: 0, right: 0, bottom: 0 },
+            rcWork: { left: 0, top: 0, right: 0, bottom: 0 },
+            dwFlags: 0,
+            szDevice: new Array(32).fill(0),
+          };
+          if (api.GetMonitorInfoW(hMon, mi)) {
+            const parsed = fromU16(mi.szDevice);
+            if (parsed) deviceName = parsed;
+          }
+        } catch {}
+
+        if (targetMonitorId && deviceName.toLowerCase() !== targetMonitorId.toLowerCase()) {
+          continue;
+        }
+
         const countOut = [0];
         if (!api.GetNumberOfPhysicalMonitorsFromHMONITOR(hMon, countOut) || countOut[0] <= 0) {
           continue;
@@ -225,7 +289,6 @@ export class BrightnessService {
           const max = [0];
           let ok = false;
 
-          // Retry up to 4 times to recover from transient I2C 0xC0262589 errors
           for (let attempt = 0; attempt < 4; attempt++) {
             ok = api.GetMonitorBrightness(handle, min, cur, max);
             if (ok && max[0] > min[0]) break;
@@ -234,6 +297,7 @@ export class BrightnessService {
 
           if (ok && max[0] > min[0]) {
             validMonitors.push({
+              deviceName,
               hPhysicalMonitor: handle,
               min: min[0],
               max: max[0],
@@ -295,54 +359,118 @@ export class BrightnessService {
     });
   }
 
-  private async readMonitorRaw(): Promise<BrightnessStatus> {
-    const ddcRes = await this.withDdcMonitors(async (_api, monitors) => {
-      const first = monitors[0];
-      const pct = Math.round(((first.cur - first.min) / (first.max - first.min)) * 100);
-      return {
-        supported: true,
-        brightness: Math.max(0, Math.min(100, pct)),
-        min: 0,
-        max: 100,
-        method: 'ddc' as const,
-        monitors: monitors.length,
+  private getMonitorSettings(
+    bSettings?: BrightnessSettings,
+    monitorId?: string
+  ): PerMonitorBrightnessSettings | undefined {
+    if (!bSettings) return undefined;
+    if (monitorId && bSettings.perMonitor && bSettings.perMonitor[monitorId]) {
+      return bSettings.perMonitor[monitorId];
+    }
+    return bSettings;
+  }
+
+  private enrichStatus(base: BrightnessStatus, monitorId?: string): BrightnessStatus {
+    const bSettings = this.getSettingsFn?.().brightness;
+    const perMonSettings = this.getMonitorSettings(bSettings, monitorId);
+    const evalRes = this.evaluateSchedule(perMonSettings);
+
+    const enrichedPerMon: NonNullable<BrightnessStatus['perMonitor']> = {};
+    for (const [id, info] of Object.entries(this.perMonitorCache)) {
+      const mEval = this.evaluateSchedule(this.getMonitorSettings(bSettings, id));
+      enrichedPerMon[id] = {
+        ...info,
+        activePeriod: mEval.period,
+        nextChangeLabel: mEval.nextChangeLabel,
       };
+    }
+
+    return {
+      ...base,
+      monitorId,
+      activePeriod: evalRes.period,
+      nextChangeLabel: evalRes.nextChangeLabel,
+      perMonitor: enrichedPerMon,
+    };
+  }
+
+  public async readAllMonitors(): Promise<
+    Record<string, { supported: boolean; brightness: number; method: 'ddc' | 'wmi' | 'none' }>
+  > {
+    const ddcRes = await this.withDdcMonitors(async (_api, monitors) => {
+      const map: Record<string, { supported: boolean; brightness: number; method: 'ddc' | 'wmi' | 'none' }> = {};
+      for (const m of monitors) {
+        const pct = Math.max(0, Math.min(100, Math.round(((m.cur - m.min) / (m.max - m.min)) * 100)));
+        map[m.deviceName] = { supported: true, brightness: pct, method: 'ddc' };
+      }
+      return map;
     });
 
-    if (ddcRes) {
-      this.cachedStatus = ddcRes;
-      return ddcRes;
+    if (ddcRes && Object.keys(ddcRes).length > 0) {
+      this.perMonitorCache = { ...this.perMonitorCache, ...ddcRes };
+      const firstId = Object.keys(ddcRes)[0];
+      this.cachedStatus = {
+        supported: true,
+        brightness: ddcRes[firstId].brightness,
+        min: 0,
+        max: 100,
+        method: 'ddc',
+        monitors: Object.keys(ddcRes).length,
+        perMonitor: ddcRes,
+      };
+      return this.perMonitorCache;
     }
 
     const wmi = await this.getWmiBrightness();
     if (wmi !== null) {
-      const wmiRes: BrightnessStatus = {
+      const pct = Math.max(0, Math.min(100, Math.round(wmi)));
+      this.perMonitorCache['\\\\.\\DISPLAY1'] = { supported: true, brightness: pct, method: 'wmi' };
+      this.cachedStatus = {
         supported: true,
-        brightness: Math.max(0, Math.min(100, Math.round(wmi))),
+        brightness: pct,
         min: 0,
         max: 100,
         method: 'wmi',
         monitors: 1,
+        perMonitor: this.perMonitorCache,
       };
-      this.cachedStatus = wmiRes;
-      return wmiRes;
+      return this.perMonitorCache;
     }
 
-    // If monitor was previously confirmed supported, preserve supported=true on transient I2C hiccups
-    if (this.cachedStatus.supported) {
-      return this.cachedStatus;
-    }
+    return this.perMonitorCache;
+  }
 
+  private async readMonitorRaw(monitorId?: string): Promise<BrightnessStatus> {
+    const all = await this.readAllMonitors();
+    if (monitorId && all[monitorId]) {
+      return {
+        supported: all[monitorId].supported,
+        brightness: all[monitorId].brightness,
+        min: 0,
+        max: 100,
+        method: all[monitorId].method,
+        monitors: Object.keys(all).length || 1,
+        monitorId,
+        perMonitor: all,
+      };
+    }
     return this.cachedStatus;
   }
 
-  private async writeMonitorRaw(pct: number): Promise<BrightnessStatus> {
+  private async writeMonitorRaw(pct: number, monitorId?: string): Promise<BrightnessStatus> {
     const clamped = Math.max(0, Math.min(100, Math.round(pct)));
 
     if (this.cachedStatus.method === 'wmi') {
       const ok = await this.setWmiBrightness(clamped);
       if (ok) {
-        this.cachedStatus = { ...this.cachedStatus, supported: true, brightness: clamped };
+        const id = monitorId || '\\\\.\\DISPLAY1';
+        this.perMonitorCache[id] = { supported: true, brightness: clamped, method: 'wmi' };
+        this.cachedStatus = {
+          ...this.cachedStatus,
+          supported: true,
+          brightness: clamped,
+          perMonitor: this.perMonitorCache,
+        };
       }
       return this.cachedStatus;
     }
@@ -355,16 +483,20 @@ export class BrightnessService {
           if (ok) break;
           if (attempt < 3) await sleepMs(50);
         }
+        this.perMonitorCache[m.deviceName] = { supported: true, brightness: clamped, method: 'ddc' };
       }
+      const firstId = monitorId || monitors[0].deviceName;
       return {
         supported: true,
         brightness: clamped,
         min: 0,
         max: 100,
         method: 'ddc' as const,
-        monitors: monitors.length,
+        monitors: Object.keys(this.perMonitorCache).length || monitors.length,
+        monitorId: firstId,
+        perMonitor: this.perMonitorCache,
       };
-    });
+    }, monitorId);
 
     if (ddcRes) {
       this.cachedStatus = ddcRes;
@@ -373,6 +505,8 @@ export class BrightnessService {
 
     const wmiOk = await this.setWmiBrightness(clamped);
     if (wmiOk) {
+      const id = monitorId || '\\\\.\\DISPLAY1';
+      this.perMonitorCache[id] = { supported: true, brightness: clamped, method: 'wmi' };
       this.cachedStatus = {
         supported: true,
         brightness: clamped,
@@ -380,6 +514,8 @@ export class BrightnessService {
         max: 100,
         method: 'wmi',
         monitors: 1,
+        monitorId: id,
+        perMonitor: this.perMonitorCache,
       };
       return this.cachedStatus;
     }
@@ -387,7 +523,7 @@ export class BrightnessService {
     return this.cachedStatus;
   }
 
-  public evaluateSchedule(settings?: BrightnessSettings): {
+  public evaluateSchedule(settings?: PerMonitorBrightnessSettings): {
     period: 'day' | 'night' | null;
     targetBrightness: number | null;
     nextChangeLabel?: string;
@@ -427,26 +563,22 @@ export class BrightnessService {
     return { period, targetBrightness, nextChangeLabel };
   }
 
-  public async getStatus(): Promise<BrightnessStatus> {
-    const status = await this.readMonitorRaw();
-    const settings = this.getSettingsFn?.().brightness;
-    const evalRes = this.evaluateSchedule(settings);
-    return {
-      ...status,
-      activePeriod: evalRes.period,
-      nextChangeLabel: evalRes.nextChangeLabel,
-    };
+  public async getStatus(monitorId?: string): Promise<BrightnessStatus> {
+    const status = await this.readMonitorRaw(monitorId);
+    return this.enrichStatus(status, monitorId);
   }
 
-  public async setBrightness(value: number, smooth = false): Promise<BrightnessStatus> {
+  public async setBrightness(value: number, smooth = false, monitorId?: string): Promise<BrightnessStatus> {
     const clamped = Math.max(0, Math.min(100, Math.round(value)));
-    const myToken = ++this.fadeToken;
+    const tokenKey = monitorId || '__all__';
+    const myToken = (this.fadeTokens.get(tokenKey) || 0) + 1;
+    this.fadeTokens.set(tokenKey, myToken);
 
     let finalStatus: BrightnessStatus;
     if (!smooth) {
-      finalStatus = await this.writeMonitorRaw(clamped);
+      finalStatus = await this.writeMonitorRaw(clamped, monitorId);
     } else {
-      const current = await this.readMonitorRaw();
+      const current = await this.readMonitorRaw(monitorId);
       if (!current.supported || current.brightness === clamped) {
         finalStatus = current;
       } else {
@@ -455,49 +587,56 @@ export class BrightnessService {
         const stepDelay = 250; // 20 * 250ms = 5 seconds
         finalStatus = current;
         for (let i = 1; i <= steps; i++) {
-          if (this.fadeToken !== myToken) {
-            return this.getStatus();
+          if (this.fadeTokens.get(tokenKey) !== myToken) {
+            return this.getStatus(monitorId);
           }
           const pct = Math.round(fromPct + ((clamped - fromPct) * i) / steps);
-          finalStatus = await this.writeMonitorRaw(pct);
-          const settings = this.getSettingsFn?.().brightness;
-          const evalRes = this.evaluateSchedule(settings);
-          this.onChangedFn?.({
-            ...finalStatus,
-            activePeriod: evalRes.period,
-            nextChangeLabel: evalRes.nextChangeLabel,
-          });
+          finalStatus = await this.writeMonitorRaw(pct, monitorId);
+          this.onChangedFn?.(this.enrichStatus(finalStatus, monitorId));
           if (i < steps) await sleepMs(stepDelay);
         }
       }
     }
 
-    const settings = this.getSettingsFn?.().brightness;
-    const evalRes = this.evaluateSchedule(settings);
-    const enriched: BrightnessStatus = {
-      ...finalStatus,
-      activePeriod: evalRes.period,
-      nextChangeLabel: evalRes.nextChangeLabel,
-    };
+    const enriched = this.enrichStatus(finalStatus, monitorId);
     this.onChangedFn?.(enriched);
     return enriched;
   }
 
   public async applySchedule(force = false): Promise<void> {
     const bSettings = this.getSettingsFn?.().brightness;
-    if (!bSettings || bSettings.autoMode === 'off') {
-      this.lastAppliedPeriod = null;
+    if (!bSettings) return;
+
+    const perMonMap = bSettings.perMonitor || {};
+    const monitorIds = Object.keys(this.perMonitorCache);
+
+    if (monitorIds.length > 0 && Object.keys(perMonMap).length > 0) {
+      for (const id of monitorIds) {
+        const mSettings = perMonMap[id] || bSettings;
+        if (!mSettings || mSettings.autoMode === 'off') {
+          this.lastAppliedPeriodByMonitor.set(id, null);
+          continue;
+        }
+        const evalRes = this.evaluateSchedule(mSettings);
+        if (!evalRes.period || evalRes.targetBrightness === null) continue;
+        if (!force && this.lastAppliedPeriodByMonitor.get(id) === evalRes.period) continue;
+
+        this.lastAppliedPeriodByMonitor.set(id, evalRes.period);
+        this.setBrightness(evalRes.targetBrightness, Boolean(mSettings.smoothTransition), id).catch(() => {});
+      }
+      return;
+    }
+
+    if (bSettings.autoMode === 'off') {
+      this.lastAppliedPeriodByMonitor.set('__all__', null);
       return;
     }
 
     const evalRes = this.evaluateSchedule(bSettings);
     if (!evalRes.period || evalRes.targetBrightness === null) return;
+    if (!force && this.lastAppliedPeriodByMonitor.get('__all__') === evalRes.period) return;
 
-    if (!force && this.lastAppliedPeriod === evalRes.period) {
-      return;
-    }
-
-    this.lastAppliedPeriod = evalRes.period;
+    this.lastAppliedPeriodByMonitor.set('__all__', evalRes.period);
     await this.setBrightness(evalRes.targetBrightness, Boolean(bSettings.smoothTransition));
   }
 
@@ -512,8 +651,9 @@ export class BrightnessService {
       clearInterval(this.schedulerTimer);
     }
 
-    setTimeout(() => {
-      this.applySchedule(true).catch(() => {});
+    setTimeout(async () => {
+      await this.readAllMonitors().catch(() => {});
+      await this.applySchedule(true).catch(() => {});
     }, 1500);
 
     this.schedulerTimer = setInterval(() => {
@@ -526,7 +666,7 @@ export class BrightnessService {
       clearInterval(this.schedulerTimer);
       this.schedulerTimer = null;
     }
-    this.fadeToken++;
+    this.fadeTokens.clear();
   }
 
   public async detectLocation(): Promise<{ latitude: number; longitude: number; locationName: string } | null> {

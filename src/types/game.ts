@@ -156,11 +156,51 @@ export interface LauncherSettings {
   steamGridDbApiKey?: string;
   customApps?: CustomApp[];
   brightness?: BrightnessSettings;
+  monitorProfiles?: MonitorProfile[];
+  reapplyColorOnStartup?: boolean;
+  savedMonitorColors?: Record<string, MonitorColorSettings>;
+}
+
+export type NvidiaColorFormat = 'RGB' | 'YCbCr444' | 'YCbCr422' | 'YCbCr420';
+export type NvidiaDynamicRange = 'Full' | 'Limited';
+export type NvidiaColorDepth = 8 | 10 | 12;
+
+export interface MonitorColorSettings {
+  supported: boolean;
+  colorFormat: NvidiaColorFormat;
+  colorDepth: NvidiaColorDepth;
+  dynamicRange: NvidiaDynamicRange;
+  supportedColorDepths?: NvidiaColorDepth[];
+}
+
+export interface MonitorProfileEntry {
+  devicePath: string;
+  friendlyName: string;
+  active: boolean;
+  primary: boolean;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  refreshRate: number;
+  orientation: 0 | 1 | 2 | 3;
+  dpiScale: number;
+  hdrEnabled: boolean;
+  brightness?: number;
+  color?: MonitorColorSettings;
+}
+
+export interface MonitorProfile {
+  id: string;
+  name: string;
+  shortcut?: string;
+  monitors: MonitorProfileEntry[];
+  updatedAt: string;
 }
 
 export type BrightnessAutoMode = 'off' | 'schedule' | 'sun';
 
-export interface BrightnessSettings {
+export interface PerMonitorBrightnessSettings {
   autoMode: BrightnessAutoMode;
   dayBrightness: number; // 0-100
   nightBrightness: number; // 0-100
@@ -174,6 +214,10 @@ export interface BrightnessSettings {
   smoothTransition: boolean; // 5-second gradual transition
 }
 
+export interface BrightnessSettings extends PerMonitorBrightnessSettings {
+  perMonitor?: Record<string, PerMonitorBrightnessSettings>;
+}
+
 export interface BrightnessStatus {
   supported: boolean;
   brightness: number;
@@ -183,6 +227,48 @@ export interface BrightnessStatus {
   monitors: number;
   activePeriod?: 'day' | 'night' | null;
   nextChangeLabel?: string;
+  monitorId?: string;
+  perMonitor?: Record<
+    string,
+    {
+      supported: boolean;
+      brightness: number;
+      method: 'ddc' | 'wmi' | 'none';
+      activePeriod?: 'day' | 'night' | null;
+      nextChangeLabel?: string;
+    }
+  >;
+}
+
+export interface DisplayModeOption {
+  width: number;
+  height: number;
+  refreshRates: number[];
+}
+
+export interface DisplayMonitorInfo {
+  id: string;
+  index: number;
+  devicePath: string;
+  targetId: number;
+  active: boolean;
+  friendlyName: string;
+  adapterName: string;
+  primary: boolean;
+  bounds: { x: number; y: number; width: number; height: number };
+  currentWidth: number;
+  currentHeight: number;
+  currentRefreshRate: number;
+  orientation: 0 | 1 | 2 | 3;
+  dpiScale: number;
+  availableDpiScales: number[];
+  availableModes: DisplayModeOption[];
+  hdrSupported: boolean;
+  hdrEnabled: boolean;
+  brightnessSupported: boolean;
+  brightness: number;
+  brightnessMethod: 'ddc' | 'wmi' | 'none';
+  color?: MonitorColorSettings;
 }
 
 export interface PulseGiveaway {

@@ -180,7 +180,8 @@ contextBridge.exposeInMainWorld('api', {
   },
   getFileIcon: (filePath: string): Promise<string | null> => ipcRenderer.invoke('get-file-icon', filePath),
   getBrightnessStatus: () => ipcRenderer.invoke('get-brightness-status'),
-  setBrightness: (value: number, smooth?: boolean) => ipcRenderer.invoke('set-brightness', value, smooth),
+  setBrightness: (value: number, smooth?: boolean, monitorId?: string) =>
+    ipcRenderer.invoke('set-brightness', value, smooth, monitorId),
   detectLocation: () => ipcRenderer.invoke('detect-location'),
   getSunTimes: (latitude: number, longitude: number) => ipcRenderer.invoke('get-sun-times', latitude, longitude),
   onBrightnessChanged: (callback: (status: any) => void) => {
@@ -189,4 +190,25 @@ contextBridge.exposeInMainWorld('api', {
     return () => ipcRenderer.removeListener('brightness-changed', listener);
   },
   openMainWindowFromTray: () => ipcRenderer.invoke('open-main-window-from-tray'),
+  getDisplayMonitors: () => ipcRenderer.invoke('get-display-monitors'),
+  applyDisplayMode: (
+    deviceName: string,
+    opts: { width: number; height: number; refreshRate: number; orientation: 0 | 1 | 2 | 3 }
+  ) => ipcRenderer.invoke('apply-display-mode', deviceName, opts),
+  setPrimaryDisplay: (deviceName: string) => ipcRenderer.invoke('set-primary-display', deviceName),
+  applyDisplayLayout: (positions: Array<{ id: string; x: number; y: number }>) =>
+    ipcRenderer.invoke('apply-display-layout', positions),
+  setDisplayDpiScale: (deviceName: string, scalePercent: number) =>
+    ipcRenderer.invoke('set-display-dpi-scale', deviceName, scalePercent),
+  setDisplayHdr: (deviceName: string, enable: boolean) => ipcRenderer.invoke('set-display-hdr', deviceName, enable),
+  identifyDisplays: () => ipcRenderer.invoke('identify-displays'),
+  setDisplayActive: (devicePath: string, enable: boolean) =>
+    ipcRenderer.invoke('set-display-active', devicePath, enable),
+  setDisplayColor: (deviceName: string, color: any) => ipcRenderer.invoke('set-display-color', deviceName, color),
+  applyMonitorProfile: (profile: any) => ipcRenderer.invoke('apply-monitor-profile', profile),
+  onMonitorProfileApplied: (callback: (profileName: string) => void) => {
+    const listener = (_event: any, profileName: string) => callback(profileName);
+    ipcRenderer.on('monitor-profile-applied', listener);
+    return () => ipcRenderer.removeListener('monitor-profile-applied', listener);
+  },
 });
