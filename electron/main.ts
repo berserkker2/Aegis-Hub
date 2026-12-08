@@ -873,6 +873,9 @@ app.whenReady().then(() => {
         }, 150);
       }
     }
+    setTimeout(() => {
+      brightnessService.applySchedule(true).catch(() => {});
+    }, 2500);
   });
   // Handle aegis-media:// and legacy nexus-media:// local image loading reliably without Chromium sandbox blocks
   const handleMediaProtocol = async (request: Request) => {
@@ -2954,6 +2957,10 @@ async function applyMonitorProfileWithLayout(profile: MonitorProfile): Promise<{
       }
     }, 450);
   }
+
+  setTimeout(() => {
+    brightnessService.applySchedule(true).catch(() => {});
+  }, 1200);
 
   return { ...res, latestMonitors };
 }

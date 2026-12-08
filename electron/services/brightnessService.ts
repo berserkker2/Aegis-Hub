@@ -476,15 +476,21 @@ export class BrightnessService {
     }
 
     const ddcRes = await this.withDdcMonitors(async (api, monitors) => {
+      let anySuccess = false;
       for (const m of monitors) {
         const raw = Math.round(m.min + (clamped / 100) * (m.max - m.min));
+        let ok = false;
         for (let attempt = 0; attempt < 4; attempt++) {
-          const ok = api.SetMonitorBrightness(m.hPhysicalMonitor, raw);
+          ok = api.SetMonitorBrightness(m.hPhysicalMonitor, raw);
           if (ok) break;
           if (attempt < 3) await sleepMs(50);
         }
-        this.perMonitorCache[m.deviceName] = { supported: true, brightness: clamped, method: 'ddc' };
+        if (ok) {
+          anySuccess = true;
+          this.perMonitorCache[m.deviceName] = { supported: true, brightness: clamped, method: 'ddc' };
+        }
       }
+      if (!anySuccess) return null;
       const firstId = monitorId || monitors[0].deviceName;
       return {
         supported: true,
@@ -607,23 +613,37 @@ export class BrightnessService {
     const bSettings = this.getSettingsFn?.().brightness;
     if (!bSettings) return;
 
+    if (force || Object.keys(this.perMonitorCache).length === 0) {
+      await this.readAllMonitors().catch(() => {});
+    }
+
     const perMonMap = bSettings.perMonitor || {};
     const monitorIds = Object.keys(this.perMonitorCache);
 
     if (monitorIds.length > 0 && Object.keys(perMonMap).length > 0) {
-      for (const id of monitorIds) {
-        const mSettings = perMonMap[id] || bSettings;
-        if (!mSettings || mSettings.autoMode === 'off') {
-          this.lastAppliedPeriodByMonitor.set(id, null);
-          continue;
-        }
-        const evalRes = this.evaluateSchedule(mSettings);
-        if (!evalRes.period || evalRes.targetBrightness === null) continue;
-        if (!force && this.lastAppliedPeriodByMonitor.get(id) === evalRes.period) continue;
+      await Promise.allSettled(
+        monitorIds.map(async (id) => {
+          const mSettings = perMonMap[id] || bSettings;
+          if (!mSettings || mSettings.autoMode === 'off') {
+            this.lastAppliedPeriodByMonitor.set(id, null);
+            return;
+          }
+          const evalRes = this.evaluateSchedule(mSettings);
+          if (!evalRes.period || evalRes.targetBrightness === null) return;
+          if (!force && this.lastAppliedPeriodByMonitor.get(id) === evalRes.period) return;
 
-        this.lastAppliedPeriodByMonitor.set(id, evalRes.period);
-        this.setBrightness(evalRes.targetBrightness, Boolean(mSettings.smoothTransition), id).catch(() => {});
-      }
+          try {
+            const res = await this.setBrightness(
+              evalRes.targetBrightness,
+              Boolean(mSettings.smoothTransition),
+              id
+            );
+            if (res.supported) {
+              this.lastAppliedPeriodByMonitor.set(id, evalRes.period);
+            }
+          } catch {}
+        })
+      );
       return;
     }
 
@@ -636,8 +656,15 @@ export class BrightnessService {
     if (!evalRes.period || evalRes.targetBrightness === null) return;
     if (!force && this.lastAppliedPeriodByMonitor.get('__all__') === evalRes.period) return;
 
-    this.lastAppliedPeriodByMonitor.set('__all__', evalRes.period);
-    await this.setBrightness(evalRes.targetBrightness, Boolean(bSettings.smoothTransition));
+    try {
+      const res = await this.setBrightness(
+        evalRes.targetBrightness,
+        Boolean(bSettings.smoothTransition)
+      );
+      if (res.supported) {
+        this.lastAppliedPeriodByMonitor.set('__all__', evalRes.period);
+      }
+    } catch {}
   }
 
   public startScheduler(
