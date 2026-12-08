@@ -12,6 +12,7 @@ import {
   Plus,
   AlertCircle,
   PowerOff,
+  Tv,
 } from 'lucide-react';
 import { DisplayMonitorInfo, MonitorProfile, MonitorProfileEntry } from '../types/game';
 
@@ -150,6 +151,30 @@ export const MonitorProfilesModal: React.FC<MonitorProfilesModalProps> = ({
     const next = profiles.map((p) => (p.id === profileId ? { ...p, shortcut } : p));
     onSaveProfiles(next);
     setRecordingForId(null);
+  };
+
+  const handleToggleBigPictureShortcut = (profileId: string, enabled: boolean) => {
+    const next = profiles.map((p) => {
+      if (p.id !== profileId) return p;
+      const activeMonitors = p.monitors.filter((m) => m.active);
+      const defaultTarget =
+        p.bigPictureMonitorPath && activeMonitors.some((m) => m.devicePath === p.bigPictureMonitorPath)
+          ? p.bigPictureMonitorPath
+          : activeMonitors.find((m) => m.primary)?.devicePath || activeMonitors[0]?.devicePath;
+      return {
+        ...p,
+        runBigPictureOnShortcut: enabled,
+        bigPictureMonitorPath: defaultTarget,
+      };
+    });
+    onSaveProfiles(next);
+  };
+
+  const handleSetBigPictureMonitor = (profileId: string, devicePath: string) => {
+    const next = profiles.map((p) =>
+      p.id === profileId ? { ...p, bigPictureMonitorPath: devicePath } : p
+    );
+    onSaveProfiles(next);
   };
 
   const handleApplyProfile = async (profile: MonitorProfile) => {
@@ -423,6 +448,48 @@ export const MonitorProfilesModal: React.FC<MonitorProfilesModalProps> = ({
                           )}
                         </span>
                       ))}
+                    </div>
+
+                    {/* Run Aegis in Big Picture on shortcut */}
+                    <div className="mt-2.5 pt-2.5 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(profile.runBigPictureOnShortcut)}
+                          onChange={(e) => handleToggleBigPictureShortcut(profile.id, e.target.checked)}
+                          className="w-3.5 h-3.5 rounded bg-slate-950 border-slate-700 text-blue-600 focus:ring-0 cursor-pointer"
+                        />
+                        <Tv className="w-3.5 h-3.5 text-blue-400" />
+                        <span>Run Aegis in Big Picture on shortcut</span>
+                      </label>
+
+                      {profile.runBigPictureOnShortcut && (() => {
+                        const activeProfileMonitors = profile.monitors.filter((m) => m.active);
+                        if (activeProfileMonitors.length === 0) return null;
+                        const selectedPath =
+                          profile.bigPictureMonitorPath &&
+                          activeProfileMonitors.some((m) => m.devicePath === profile.bigPictureMonitorPath)
+                            ? profile.bigPictureMonitorPath
+                            : activeProfileMonitors.find((m) => m.primary)?.devicePath ||
+                              activeProfileMonitors[0].devicePath;
+                        return (
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[10px] text-slate-400">Screen:</span>
+                            <select
+                              value={selectedPath}
+                              onChange={(e) => handleSetBigPictureMonitor(profile.id, e.target.value)}
+                              style={{ colorScheme: 'dark' }}
+                              className="px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-[11px] text-white focus:outline-none focus:border-blue-500 cursor-pointer"
+                            >
+                              {activeProfileMonitors.map((m) => (
+                                <option key={m.devicePath} value={m.devicePath}>
+                                  {m.friendlyName} ({m.width}×{m.height}){m.primary ? ' • Main' : ''}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
                 );

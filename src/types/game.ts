@@ -171,6 +171,7 @@ export interface MonitorColorSettings {
   colorDepth: NvidiaColorDepth;
   dynamicRange: NvidiaDynamicRange;
   supportedColorDepths?: NvidiaColorDepth[];
+  supportedColorFormats?: NvidiaColorFormat[];
 }
 
 export interface MonitorProfileEntry {
@@ -194,6 +195,8 @@ export interface MonitorProfile {
   id: string;
   name: string;
   shortcut?: string;
+  runBigPictureOnShortcut?: boolean;
+  bigPictureMonitorPath?: string;
   monitors: MonitorProfileEntry[];
   updatedAt: string;
 }

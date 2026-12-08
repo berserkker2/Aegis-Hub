@@ -989,14 +989,21 @@ export const DisplaySettingsTab: React.FC<DisplaySettingsTabProps> = ({
                     <label className="block text-[11px] font-semibold text-slate-400 mb-1">Output Color Format</label>
                     <select
                       value={draftColorFormat}
-                      onChange={(e) => setDraftColorFormat(e.target.value as NvidiaColorFormat)}
+                      onChange={(e) => {
+                        const nextFmt = e.target.value as NvidiaColorFormat;
+                        setDraftColorFormat(nextFmt);
+                        if (nextFmt !== 'RGB' && draftDynamicRange === 'Full') {
+                          setDraftDynamicRange('Limited');
+                        }
+                      }}
                       style={{ colorScheme: 'dark' }}
                       className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white focus:outline-none focus:border-blue-500 cursor-pointer"
                     >
-                      <option value="RGB">RGB</option>
-                      <option value="YCbCr444">YCbCr444</option>
-                      <option value="YCbCr422">YCbCr422</option>
-                      <option value={('YCbCr420' as NvidiaColorFormat)}>YCbCr420</option>
+                      {(selectedMonitor.color.supportedColorFormats ?? ['RGB', 'YCbCr444', 'YCbCr422', 'YCbCr420']).map((fmt) => (
+                        <option key={fmt} value={fmt}>
+                          {fmt}
+                        </option>
+                      ))}
                     </select>
                   </div>
 
@@ -1008,7 +1015,9 @@ export const DisplaySettingsTab: React.FC<DisplaySettingsTabProps> = ({
                       style={{ colorScheme: 'dark' }}
                       className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white focus:outline-none focus:border-blue-500 cursor-pointer"
                     >
-                      <option value="Full">Full (0-255)</option>
+                      <option value="Full" disabled={draftColorFormat !== 'RGB'}>
+                        Full (0-255)
+                      </option>
                       <option value="Limited">Limited (16-235)</option>
                     </select>
                   </div>

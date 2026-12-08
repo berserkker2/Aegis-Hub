@@ -1250,15 +1250,28 @@ ipcMain.handle('set-fullscreen', (_event, full: boolean) => {
       mainWindow.setFullScreen(false);
       // Restore normal desktop bounds
       const state = getSavedWindowState();
-      if (!state.isMaximized && state.width && state.height) {
-        mainWindow.setSize(state.width, state.height);
+      if (state.isMaximized) {
         if (state.x !== undefined && state.y !== undefined) {
-          mainWindow.setPosition(state.x, state.y);
+          mainWindow.setBounds({
+            x: state.x,
+            y: state.y,
+            width: state.width || 1280,
+            height: state.height || 800,
+          });
+        }
+        mainWindow.maximize();
+      } else if (state.width && state.height) {
+        if (state.x !== undefined && state.y !== undefined) {
+          mainWindow.setBounds({
+            x: state.x,
+            y: state.y,
+            width: state.width,
+            height: state.height,
+          });
         } else {
+          mainWindow.setSize(state.width, state.height);
           mainWindow.center();
         }
-      } else if (state.isMaximized) {
-        mainWindow.maximize();
       }
     }
     return mainWindow.isFullScreen();
@@ -2842,6 +2855,44 @@ ipcMain.handle('identify-displays', async () => {
 
 let registeredProfileShortcuts: string[] = [];
 
+function findElectronDisplayForProfileTarget(
+  target: { x: number; y: number; primary: boolean; friendlyName?: string } | undefined
+): Electron.Display {
+  const displays = screen.getAllDisplays();
+  if (!target || displays.length <= 1) {
+    return screen.getPrimaryDisplay();
+  }
+
+  // 1. Prefer exact friendly name match when unique among active Electron displays
+  const targetLabel = (target.friendlyName || '').trim().toLowerCase();
+  if (targetLabel) {
+    const labelMatches = displays.filter((d) => {
+      const dl = (d.label || '').trim().toLowerCase();
+      return dl && (dl === targetLabel || dl.includes(targetLabel) || targetLabel.includes(dl));
+    });
+    if (labelMatches.length === 1) {
+      return labelMatches[0];
+    }
+  }
+
+  // 2. Fallback to physical screen coordinates (DIP -> Win32 pixels)
+  if (target.primary) {
+    return screen.getPrimaryDisplay();
+  }
+
+  let best = screen.getPrimaryDisplay();
+  let bestDist = Infinity;
+  for (const d of displays) {
+    const phys = process.platform === 'win32' ? screen.dipToScreenRect(null, d.bounds) : d.bounds;
+    const dist = Math.hypot(phys.x - target.x, phys.y - target.y);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = d;
+    }
+  }
+  return best;
+}
+
 function syncMonitorProfileShortcuts(settings: LauncherSettings) {
   for (const acc of registeredProfileShortcuts) {
     try {
@@ -2856,13 +2907,71 @@ function syncMonitorProfileShortcuts(settings: LauncherSettings) {
     try {
       const ok = globalShortcut.register(profile.shortcut, async () => {
         try {
+          // Save original desktop window state BEFORE any topology/window move
+          if (profile.runBigPictureOnShortcut && mainWindow && !mainWindow.isDestroyed()) {
+            if (!isInBigPicture && !mainWindow.isFullScreen()) {
+              saveWindowState(mainWindow);
+            }
+          }
+
           const res = await displayManagerService.applyProfile(profile);
           if (res.success) {
+            // Give Windows a brief moment to settle display topology before querying monitors/Electron displays
+            await new Promise((r) => setTimeout(r, 500));
+            const latestMonitors = await displayManagerService.getMonitors().catch(() => []);
+            updateTrayMenu();
             BrowserWindow.getAllWindows().forEach((win) => {
               if (!win.isDestroyed()) {
                 win.webContents.send('monitor-profile-applied', profile.name);
               }
             });
+
+            if (profile.runBigPictureOnShortcut && mainWindow && !mainWindow.isDestroyed()) {
+              const activeProfileEntries = profile.monitors.filter((m) => m.active);
+              const targetEntry =
+                activeProfileEntries.find((m) => m.devicePath === profile.bigPictureMonitorPath) ||
+                activeProfileEntries.find((m) => m.primary) ||
+                activeProfileEntries[0];
+              const liveMatch = targetEntry
+                ? latestMonitors.find((m) => m.active && m.devicePath === targetEntry.devicePath)
+                : undefined;
+
+              const matchTarget = liveMatch
+                ? {
+                    x: liveMatch.bounds.x,
+                    y: liveMatch.bounds.y,
+                    primary: liveMatch.primary,
+                    friendlyName: liveMatch.friendlyName,
+                  }
+                : targetEntry
+                ? {
+                    x: targetEntry.x,
+                    y: targetEntry.y,
+                    primary: targetEntry.primary,
+                    friendlyName: targetEntry.friendlyName,
+                  }
+                : undefined;
+
+              const targetDisplay = findElectronDisplayForProfileTarget(matchTarget);
+
+              // Lock window-state.json updates while relocating for Big Picture
+              isInBigPicture = true;
+              if (mainWindow.isMinimized()) mainWindow.restore();
+              if (mainWindow.isFullScreen()) mainWindow.setFullScreen(false);
+              if (mainWindow.isMaximized()) mainWindow.unmaximize();
+
+              const wa = targetDisplay.workArea;
+              mainWindow.setBounds({
+                x: wa.x + 40,
+                y: wa.y + 40,
+                width: Math.min(1280, Math.max(640, wa.width - 80)),
+                height: Math.min(720, Math.max(480, wa.height - 80)),
+              });
+              mainWindow.show();
+              mainWindow.focus();
+              await new Promise((r) => setTimeout(r, 100));
+              mainWindow.webContents.send('restore-big-picture');
+            }
           }
         } catch (err) {
           console.warn('[MonitorProfiles] Shortcut apply failed:', err);

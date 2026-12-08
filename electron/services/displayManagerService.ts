@@ -492,7 +492,7 @@ export class DisplayManagerService {
         brightnessSupported: bInfo?.supported ?? false,
         brightness: bInfo?.brightness ?? 50,
         brightnessMethod: bInfo?.method ?? 'none',
-        color: nvidiaColorService.getColorSettings(devName),
+        color: nvidiaColorService.getColorSettings(devName, dc?.devicePath),
       });
     }
 
