@@ -33,8 +33,9 @@ import { eaDirectService } from './services/eaDirectService';
 import { xboxDirectService } from './services/xboxDirectService';
 import { hdrService } from './services/hdrService';
 import { brightnessService, calculateSunTimes } from './services/brightnessService';
-import { displayManagerService } from './services/displayManagerService';
+import { displayManagerService, findMatchingMonitorProfile } from './services/displayManagerService';
 import { nvidiaColorService } from './services/nvidiaColorService';
+import { windowLayoutService } from './services/windowLayoutService';
 import { updaterService } from './services/updaterService';
 import { Game, GamePlatform, LauncherSettings, MonitorProfile, ScanResult } from '../src/types/game';
 
@@ -559,14 +560,7 @@ function buildTrayContextMenu(): Menu {
             : p.name,
           click: async () => {
             try {
-              const res = await displayManagerService.applyProfile(p);
-              if (res.success) {
-                BrowserWindow.getAllWindows().forEach((win) => {
-                  if (!win.isDestroyed()) {
-                    win.webContents.send('monitor-profile-applied', p.name);
-                  }
-                });
-              }
+              await applyMonitorProfileWithLayout(p);
             } catch (err) {
               console.warn('[Tray] Failed to apply monitor profile:', err);
             }
@@ -2893,6 +2887,77 @@ function findElectronDisplayForProfileTarget(
   return best;
 }
 
+let windowLayoutRestoreTimer: NodeJS.Timeout | null = null;
+
+function buildTopologyKeyFromEntries(
+  entries: Array<{ devicePath: string; active: boolean; width: number; height: number; dpiScale: number }>
+): string {
+  return entries
+    .filter((m) => m.active)
+    .map((m) => `${m.devicePath.toLowerCase()}:${m.width}x${m.height}@${m.dpiScale}`)
+    .sort()
+    .join('|');
+}
+
+async function applyMonitorProfileWithLayout(profile: MonitorProfile): Promise<{
+  success: boolean;
+  message?: string;
+  latestMonitors?: Awaited<ReturnType<typeof displayManagerService.getMonitors>>;
+}> {
+  const knownProfiles = store.getSettings().monitorProfiles || [];
+  const currentMonitors = await displayManagerService.getMonitors().catch(() => []);
+  const currentMatched =
+    currentMonitors.length > 0 ? findMatchingMonitorProfile(currentMonitors, knownProfiles) : null;
+  const currentTopoKey = buildTopologyKeyFromEntries(
+    currentMonitors.map((m) => ({
+      devicePath: m.devicePath,
+      active: m.active,
+      width: m.currentWidth,
+      height: m.currentHeight,
+      dpiScale: m.dpiScale,
+    }))
+  );
+  const targetTopoKey = buildTopologyKeyFromEntries(profile.monitors);
+  const isDifferentTarget =
+    (currentMatched && currentMatched.id !== profile.id) ||
+    (!currentMatched && currentTopoKey !== targetTopoKey);
+
+  if (isDifferentTarget) {
+    if (currentMatched) {
+      windowLayoutService.captureSnapshot(currentMatched.id);
+    }
+    if (currentTopoKey) {
+      windowLayoutService.captureSnapshot(currentTopoKey);
+    }
+  }
+
+  const res = await displayManagerService.applyProfile(profile);
+  if (!res.success) {
+    return res;
+  }
+
+  await new Promise((r) => setTimeout(r, 500));
+  const latestMonitors = await displayManagerService.getMonitors().catch(() => []);
+  updateTrayMenu();
+  BrowserWindow.getAllWindows().forEach((win) => {
+    if (!win.isDestroyed()) {
+      win.webContents.send('monitor-profile-applied', profile.name);
+    }
+  });
+
+  if (isDifferentTarget) {
+    if (windowLayoutRestoreTimer) clearTimeout(windowLayoutRestoreTimer);
+    windowLayoutRestoreTimer = setTimeout(() => {
+      const restoredById = windowLayoutService.restoreSnapshot(profile.id);
+      if (restoredById === 0 && targetTopoKey) {
+        windowLayoutService.restoreSnapshot(targetTopoKey);
+      }
+    }, 450);
+  }
+
+  return { ...res, latestMonitors };
+}
+
 function syncMonitorProfileShortcuts(settings: LauncherSettings) {
   for (const acc of registeredProfileShortcuts) {
     try {
@@ -2914,17 +2979,9 @@ function syncMonitorProfileShortcuts(settings: LauncherSettings) {
             }
           }
 
-          const res = await displayManagerService.applyProfile(profile);
+          const res = await applyMonitorProfileWithLayout(profile);
           if (res.success) {
-            // Give Windows a brief moment to settle display topology before querying monitors/Electron displays
-            await new Promise((r) => setTimeout(r, 500));
-            const latestMonitors = await displayManagerService.getMonitors().catch(() => []);
-            updateTrayMenu();
-            BrowserWindow.getAllWindows().forEach((win) => {
-              if (!win.isDestroyed()) {
-                win.webContents.send('monitor-profile-applied', profile.name);
-              }
-            });
+            const latestMonitors = res.latestMonitors || [];
 
             if (profile.runBigPictureOnShortcut && mainWindow && !mainWindow.isDestroyed()) {
               const activeProfileEntries = profile.monitors.filter((m) => m.active);
@@ -2995,17 +3052,8 @@ ipcMain.handle('set-display-color', async (_event, deviceName: string, color: an
 });
 
 ipcMain.handle('apply-monitor-profile', async (_event, profile: MonitorProfile) => {
-  const res = await displayManagerService.applyProfile(profile);
-  if (res.success) {
-    await displayManagerService.getMonitors().catch(() => {});
-    updateTrayMenu();
-    BrowserWindow.getAllWindows().forEach((win) => {
-      if (!win.isDestroyed()) {
-        win.webContents.send('monitor-profile-applied', profile.name);
-      }
-    });
-  }
-  return res;
+  const { success, message } = await applyMonitorProfileWithLayout(profile);
+  return { success, message };
 });
 
 ipcMain.handle('detect-location', async () => {

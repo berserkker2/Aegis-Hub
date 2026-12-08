@@ -1,6 +1,6 @@
 {
   "name": "game-launcher",
-  "version": "1.0.0-b08122026-1",
+  "version": "1.0.0-b08122026-2",
   "description": "",
   "main": "dist-electron/main.js",
   "scripts": {
